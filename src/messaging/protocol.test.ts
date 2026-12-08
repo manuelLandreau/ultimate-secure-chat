@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { generateSecretKey } from 'nostr-tools/pure';
-import { decodeInviteCode } from './code';
+import { decodeInviteCode, encodeInviteCode } from './code';
 import { acceptInvite, createInvite, openIncoming, sealPayload } from './protocol';
 
 function pair() {
@@ -22,6 +22,20 @@ describe('invite code', () => {
 
   it('is short enough for a webcam to read as a QR', () => {
     expect(createInvite('Alice with a long-ish name').code.length).toBeLessThan(140);
+  });
+
+  it('strips bidi overrides and caps the self-chosen name', () => {
+    const { code } = createInvite('x');
+    const c = decodeInviteCode(code);
+    const spoof = encodeInviteCode({ ...c, name: '\u202EecilA' + 'y'.repeat(60) });
+    const name = decodeInviteCode(spoof).name;
+    expect(name.startsWith('ecilA')).toBe(true);
+    expect(name.length).toBeLessThanOrEqual(40);
+  });
+
+  it('rejects a code dated in the future', () => {
+    const { code } = createInvite('Alice');
+    expect(() => decodeInviteCode(code, Math.floor(Date.now() / 1000) - 3600)).toThrow(/future/);
   });
 
   it('rejects truncated and expired codes', () => {

@@ -34,12 +34,13 @@ export function decodeInviteCode(input: string, nowSec = Math.floor(Date.now() /
   }
   if (bytes.length < 68) throw new Error('This code is truncated. Ask them to copy it again.');
   const createdAt = new DataView(bytes.buffer, bytes.byteOffset).getUint32(64);
+  if (createdAt > nowSec + 600) throw new Error('This code is dated in the future. Check the date and time of both phones.');
   if (nowSec - createdAt > INVITE_TTL_SECONDS) throw new Error('This code has expired (codes last 24 hours). Ask for a new one.');
   return {
     inviterPub: bytesToHex(bytes.slice(0, 32)),
     secret: bytesToHex(bytes.slice(32, 64)),
     createdAt,
-    name: new TextDecoder().decode(bytes.slice(68)) || 'Anonymous',
+    name: cleanName(new TextDecoder().decode(bytes.slice(68))),
   };
 }
 
@@ -52,4 +53,8 @@ function toBase64Url(bytes: Uint8Array): string {
 function fromBase64Url(s: string): Uint8Array {
   const bin = atob(s.replace(/-/g, '+').replace(/_/g, '/'));
   return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+}
+
+export function cleanName(raw: string): string {
+  return raw.replace(/[\p{Cc}\p{Cf}]/gu, '').trim().slice(0, 40) || 'Anonymous';
 }

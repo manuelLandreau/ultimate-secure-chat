@@ -3,7 +3,7 @@ import { finalizeEvent, generateSecretKey, getPublicKey, type NostrEvent } from 
 import { createRumor, createSeal, unwrapEvent } from 'nostr-tools/nip59';
 import { encrypt, getConversationKey } from 'nostr-tools/nip44';
 import { safetyNumber } from '../crypto/safety';
-import { InviteCode, encodeInviteCode } from './code';
+import { InviteCode, cleanName, encodeInviteCode } from './code';
 
 export const GIFT_WRAP_KIND = 1059;
 export const MESSAGE_TTL_SECONDS = 3 * 24 * 3600;
@@ -56,7 +56,7 @@ function newKeyPair() {
 function makeContact(name: string, myPriv: string, myPub: string, theirPub: string): Contact {
   return {
     id: theirPub,
-    name: name.slice(0, 40) || 'Anonymous',
+    name: cleanName(name),
     myPriv,
     myPub,
     theirPub,

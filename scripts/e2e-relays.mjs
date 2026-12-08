@@ -57,9 +57,13 @@ await alice.page.close();
 
 step('Bob pastes the code the way a messenger mangles it and writes before Alice is back');
 await bob.page.goto(URL + '#/connect');
-await bob.page.getByText('I received a code').click();
-await bob.page.getByPlaceholder('USC2:').fill(`Tiens :\n${code.slice(0, 40)}\n${code.slice(40)}\nà plus`);
-await bob.page.getByRole('button', { name: 'Add contact' }).click();
+await bob.page.getByText('Someone invited me').click();
+await bob.page.getByPlaceholder('USC2:').fill(
+  `Add me on Ultimate Secure Chat (${URL}). Open it and paste this invitation:\n\n${code.slice(0, 40)}\n${code.slice(40)}\nà plus`,
+);
+await bob.page.getByText('Valid invitation').waitFor();
+if (process.env.SHOTS) await bob.page.screenshot({ path: `${process.env.SHOTS}/join.png`, fullPage: true });
+await bob.page.getByRole('button', { name: 'Add Alice' }).click();
 await bob.page.waitForURL(/#\/chat/);
 await say(bob.page, 'message sent while Alice was offline');
 
