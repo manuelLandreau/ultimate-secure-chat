@@ -6,17 +6,7 @@ import * as matchers from '@testing-library/jest-dom/matchers'
 // Étend les assertions de Vitest avec celles de testing-library
 expect.extend(matchers)
 
-// Mock crypto API
-const cryptoMock = {
-  subtle: {
-    generateKey: vi.fn(),
-    encrypt: vi.fn(),
-    decrypt: vi.fn(),
-    exportKey: vi.fn(),
-    importKey: vi.fn()
-  },
-  getRandomValues: vi.fn((array) => array)
-};
+import { webcrypto } from 'node:crypto';
 
 // Mock IndexedDB
 const indexedDBMock = {
@@ -65,10 +55,8 @@ beforeAll(() => {
     removeEventListener: vi.fn()
   })) as unknown as typeof RTCPeerConnection;
 
-  // Mock window.crypto
-  Object.defineProperty(window, 'crypto', {
-    value: cryptoMock
-  });
+  Object.defineProperty(window, 'crypto', { value: webcrypto, configurable: true });
+  Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
   
   // Mock window.indexedDB
   Object.defineProperty(window, 'indexedDB', {

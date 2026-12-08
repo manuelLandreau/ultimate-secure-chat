@@ -1,193 +1,164 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useDirectP2PChat } from '../hooks/useDirectP2PChat';
 import { Button } from '../components/ui/Button';
 import { Input } from '../components/ui/Input';
-import { SunIcon, MoonIcon, LockIcon, MessageSquareIcon, GithubIcon, WifiIcon } from 'lucide-react';
 import { useTheme } from '../hooks/useTheme';
+import { SunIcon, MoonIcon, LockIcon, GithubIcon, ShieldIcon } from 'lucide-react';
+import { generateIdentity } from '../crypto/identity';
+import { loadIdentity, saveIdentity, vaultExists, wipeVault } from '../stores/vault';
+import useAppStore from '../stores/appStore';
 
-/**
- * Login or profile creation page
- */
 const Login: React.FC = () => {
-  const [username, setUsername] = useState('');
-  const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  
-  const { initialize, isInitialized, reconnect } = useDirectP2PChat();
-  const { toggleTheme, isDark } = useTheme();
   const navigate = useNavigate();
-  
-  // Attempt to reconnect with an existing profile
-  const handleReconnect = async () => {
-    setIsLoading(true);
-    setError(null);
-    
-    try {
-      console.log('Starting reconnection process...');
-      
-      // Reconnect to DirectP2P service
-      const success = await reconnect();
-      console.log('DirectP2P reconnection result:', success);
-      
-      if (success) {
-        console.log('Reconnection successful, navigating to chat');
-        navigate('/chat');
-      } else {
-        console.error('Failed to reconnect DirectP2P service');
-        setError('Unable to reconnect. Please create a new profile.');
-      }
-    } catch (err) {
-      console.error('Reconnection error:', err);
-      setError('Connection error: ' + (err instanceof Error ? err.message : String(err)));
-    } finally {
-      setIsLoading(false);
-    }
-  };
-  
-  // Create a new profile
-  const handleSubmit = async (e: React.FormEvent) => {
+  const { toggleTheme, isDark } = useTheme();
+  const { unlock, setDisplayName } = useAppStore();
+  const existing = vaultExists();
+
+  const [name, setName] = useState('');
+  const [passphrase, setPassphrase] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function handleUnlock(e: React.FormEvent) {
     e.preventDefault();
-    
-    if (!username.trim()) {
-      setError('Please enter a username');
-      return;
-    }
-    
-    setIsLoading(true);
     setError(null);
-    
+    setLoading(true);
     try {
-      console.log('Starting profile creation process...');
-      
-      // Initialiser directement DirectP2P
-      const userId = await initialize(username);
-      console.log('DirectP2P service initialized with user ID:', userId);
-      
-      // Vérifier que tout est bien initialisé
-      if (!isInitialized) {
-        throw new Error('Failed to complete initialization');
-      }
-      
-      // Rediriger vers le chat
+      const identity = await loadIdentity(passphrase);
+      unlock(identity);
+      navigate('/chat');
+    } catch {
+      setError('Wrong passphrase or corrupted vault.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleCreate(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    if (!name.trim()) return setError('Choose a display name.');
+    if (passphrase.length < 10) return setError('Passphrase must be at least 10 characters.');
+    if (passphrase !== confirm) return setError('Passphrases do not match.');
+    setLoading(true);
+    try {
+      const identity = generateIdentity();
+      await saveIdentity(identity, passphrase);
+      setDisplayName(name.trim());
+      unlock(identity);
       navigate('/chat');
     } catch (err) {
-      console.error('Initialization error:', err);
-      setError('Error creating profile. Please try again: ' + (err instanceof Error ? err.message : String(err)));
+      setError('Failed to create vault: ' + (err instanceof Error ? err.message : String(err)));
     } finally {
-      setIsLoading(false);
+      setLoading(false);
     }
-  };
-  
+  }
+
+  function handleReset() {
+    if (!window.confirm('Permanently delete the local vault? Your identity and history will be lost.')) return;
+    wipeVault();
+    localStorage.removeItem('usc.app.v1');
+    window.location.reload();
+  }
+
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-background px-4 py-12">
       <div className="absolute right-4 top-3 flex items-center gap-2">
-          <Button 
-            variant="ghost" 
-            size="icon" 
-            onClick={() => window.open('https://github.com/manuelLandreau/ultimate-secure-chat', '_blank')}
-            aria-label="GitHub"
-          >
-            <GithubIcon size={20} />
-          </Button>
-          <Button 
-            variant="ghost" 
-            size="icon" 
-            onClick={toggleTheme}
-            aria-label="Toggle theme"
-          >
-            {isDark ? <SunIcon size={20} /> : <MoonIcon size={20} />}
-          </Button>
-          {isInitialized && (
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={() => navigate('/connect')}
-              aria-label="Direct Connect"
-              title="Direct P2P Connection"
-            >
-              <WifiIcon size={20} />
-            </Button>
-          )}
-        </div>
-      
+        <Button
+          variant="ghost"
+          size="icon"
+          onClick={() => window.open('https://github.com/manuelLandreau/ultimate-secure-chat', '_blank')}
+          aria-label="GitHub"
+        >
+          <GithubIcon size={20} />
+        </Button>
+        <Button variant="ghost" size="icon" onClick={toggleTheme} aria-label="Toggle theme">
+          {isDark ? <SunIcon size={20} /> : <MoonIcon size={20} />}
+        </Button>
+      </div>
+
       <div className="w-full max-w-md rounded-xl border border-border bg-background p-6 shadow-sm">
         <div className="mb-6 flex items-center justify-center">
           <div className="flex h-16 w-16 items-center justify-center rounded-full bg-primary">
-            <MessageSquareIcon className="h-8 w-8 text-primary-foreground" />
+            <ShieldIcon className="h-8 w-8 text-primary-foreground" />
           </div>
         </div>
-        
+
         <h1 className="mb-2 text-center text-2xl font-bold">Ultimate Secure Chat</h1>
-        <p className="mb-6 text-center text-muted">End-to-end encrypted messaging</p>
-        
+        <p className="mb-6 text-center text-muted-foreground">
+          {existing ? 'Unlock your vault to continue.' : 'Create your encrypted vault.'}
+        </p>
+
         <div className="mb-6 flex items-center">
           <div className="flex-1 border-t border-border"></div>
-          <div className="mx-4 text-sm text-muted">
-            <LockIcon className="inline h-4 w-4 mr-1" /> 
-            E2E Encryption
+          <div className="mx-4 text-sm text-muted-foreground">
+            <LockIcon className="inline h-4 w-4 mr-1" /> E2E encryption, no server
           </div>
           <div className="flex-1 border-t border-border"></div>
         </div>
-        
-        {isInitialized ? (
-          <div className="space-y-4">
-            <p className="text-center">
-              You already have a configured profile. Do you want to reconnect?
-            </p>
-            <Button 
-              onClick={handleReconnect} 
-              className="w-full" 
-              isLoading={isLoading}
-            >
-              Reconnect
+
+        {existing ? (
+          <form onSubmit={handleUnlock} className="space-y-4">
+            <Input
+              type="password"
+              placeholder="Vault passphrase"
+              value={passphrase}
+              onChange={(e) => setPassphrase(e.target.value)}
+              autoFocus
+              required
+              disabled={loading}
+            />
+            {error && <p className="text-sm text-destructive">{error}</p>}
+            <Button type="submit" className="w-full" isLoading={loading}>
+              Unlock
             </Button>
-            <div className="flex items-center">
-              <div className="flex-1 border-t border-border"></div>
-              <div className="mx-4 text-sm text-muted">or</div>
-              <div className="flex-1 border-t border-border"></div>
-            </div>
-            <Button 
-              variant="outline" 
-              onClick={() => navigate('/chat')} 
-              className="w-full"
+            <button
+              type="button"
+              className="block w-full text-center text-xs text-muted-foreground underline"
+              onClick={handleReset}
             >
-              Create a new profile
-            </Button>
-          </div>
+              Forgot passphrase? Wipe local vault and start over
+            </button>
+          </form>
         ) : (
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div>
-              <Input
-                id="username"
-                type="text"
-                placeholder="Enter your username"
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                fullWidth
-                disabled={isLoading}
-                required
-                error={error || undefined}
-              />
-            </div>
-            
-            <Button type="submit" className="w-full" isLoading={isLoading}>
-              Start chatting
+          <form onSubmit={handleCreate} className="space-y-4">
+            <Input
+              type="text"
+              placeholder="Display name (shown to contacts)"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              required
+              disabled={loading}
+            />
+            <Input
+              type="password"
+              placeholder="Passphrase (10 characters or more)"
+              value={passphrase}
+              onChange={(e) => setPassphrase(e.target.value)}
+              required
+              disabled={loading}
+            />
+            <Input
+              type="password"
+              placeholder="Confirm passphrase"
+              value={confirm}
+              onChange={(e) => setConfirm(e.target.value)}
+              required
+              disabled={loading}
+            />
+            {error && <p className="text-sm text-destructive">{error}</p>}
+            <Button type="submit" className="w-full" isLoading={loading}>
+              Create vault
             </Button>
+            <p className="text-center text-xs text-muted-foreground">
+              Your passphrase is never sent anywhere. If you lose it, the vault is gone.
+            </p>
           </form>
         )}
-        
-        <div className="mt-6 text-center text-xs text-muted">
-          <p>
-            No server, no tracking, 100% private.
-          </p>
-          <p className="mt-1">
-            Your messages are encrypted with AES-256 and RSA-4096.
-          </p>
-        </div>
       </div>
     </div>
   );
 };
 
-export default Login; 
+export default Login;

@@ -1,166 +1,94 @@
 # Ultimate Secure Chat
 
-A secure, decentralized, end-to-end encrypted chat application that respects your privacy.
+A decentralized, end-to-end encrypted peer-to-peer chat PWA. No account, no backend, no central server. Built for scenarios where private communication matters more than convenience.
 
 [![GitHub](https://img.shields.io/badge/GitHub-Repository-blue?logo=github)](https://github.com/manuelLandreau/ultimate-secure-chat)
 [![Live Demo](https://img.shields.io/badge/Live-Demo-green?logo=web)](https://ultimate-secure-chat.vercel.app)
-[![Build and Deploy](https://github.com/manuelLandreau/ultimate-secure-chat/actions/workflows/deploy.yml/badge.svg)](https://github.com/manuelLandreau/ultimate-secure-chat/actions/workflows/deploy.yml)
 
-![Application Screenshot](./screenshot.png)
+> Educational / research project. Not audited. If your life depends on it, use Signal.
 
-> **Note**: This application was created for educational purposes to demonstrate secure communication principles and cryptographic implementations in web applications.
+## Threat model
 
-> **Try it now**: Access the [live demo](https://ultimate-secure-chat.vercel.app) to see the application in action!
+- **In scope**: passive network surveillance, operator intercept, lost/stolen phone (while locked), scraping of hosted infra (there is none).
+- **Out of scope**: compromised endpoints, keyloggers, screen capture, coercion of a peer who has already received your message, metadata leaked to STUN at connect time.
 
-## Features
+## What it does
 
-- **End-to-End Encryption (E2EE)** - All messages are encrypted on the sender's device and decrypted only on the recipient's device.
-- **P2P Communication** - Direct communication between users without a central server.
-- **Modern User Interface** - Responsive and intuitive user interface.
-- **Progressive Web App (PWA)** - Works offline and can be installed on mobile and desktop.
-- **Zero Backend** - No server, no database, no tracking. Your data stays on your device.
-- **File Sharing** - Send and receive files and images.
-- **Open Source** - The code is fully open and available for review.
+- **E2E encryption** per session. Each conversation uses a freshly derived AES-256-GCM key from an X25519 exchange, signed by a long-term Ed25519 identity.
+- **No signaling server**. The handshake payload (SDP + ephemeral key + signed identity) is exchanged **in person via QR code** or via a channel the two peers already trust.
+- **No account**. Identity is a local Ed25519 key, stored encrypted by passphrase (PBKDF2-SHA256, 600k iterations, AES-GCM).
+- **Safety number**. After handshake, both devices show the same 30-digit number, derived from both identity pubkeys. Verifying it out loud defeats MITM.
+- **Synchronous only**. Both peers must be online. No relays, no inboxes.
+- **PWA**. Installable on mobile and desktop. Fully offline-capable after install.
 
-## Technologies Used
+## Connectivity
 
-- **React** - UI library
-- **TypeScript** - Static typing
-- **Vite** - Build tool
-- **TailwindCSS** - Utility-first CSS framework
-- **Web Crypto API** - Client-side cryptography
-- **IndexedDB / LocalStorage** - Local storage
-- **WebRTC** - P2P communication
+WebRTC data channel between peers. Two modes:
 
-## Technical Architecture
+| Mode | How | Pros | Cons |
+|---|---|---|---|
+| **WAN** (default) | STUN server (Cloudflare by default, configurable) to discover public address. | Works between any two devices that aren't both behind symmetric NAT. | STUN sees an IP-to-IP connection attempt (metadata). Never sees your messages. |
+| **LAN-only** | No STUN, no server at all. | Zero third parties. | Both peers must be on the same WiFi or local network. |
 
-### Cryptography
+Change mode or STUN server in Settings. STUN never has access to your messages — WebRTC data is end-to-end encrypted via DTLS before our own AES-GCM layer is added on top.
 
-Ultimate Secure Chat uses a hybrid cryptography model:
+**CGNAT caveat**: two mobile devices on 4G/5G may fail to connect even with STUN, because of symmetric NAT. No TURN relay is provided. Use WiFi.
 
-1. **Asymmetric (RSA)**: Each user generates an RSA-4096 key pair on first startup.
-2. **Symmetric (AES)**: For each message, a temporary AES-256 key is generated.
-3. **Encryption Process**:
-   - The message is encrypted with the temporary AES key.
-   - The AES key is encrypted with the recipient's RSA public key.
-   - The encrypted message and encrypted key are sent together.
-4. **Decryption Process**:
-   - The recipient decrypts the AES key with their RSA private key.
-   - The message is decrypted with the decrypted AES key.
+## Cryptography
 
-No private key ever leaves the user's device. Messages can only be read by the sender and the intended recipient.
+| Purpose | Primitive |
+|---|---|
+| Identity signature | Ed25519 |
+| Ephemeral key exchange | X25519 |
+| Key derivation | HKDF-SHA256 |
+| Vault (passphrase) | PBKDF2-SHA256 (600k iter) → AES-256-GCM |
+| Message encryption | AES-256-GCM, fresh nonce per message |
+| Safety number | 5200 × SHA256 of sorted identity pubkeys → 30 digits |
 
-### P2P Communication
+Based on [@noble/curves](https://github.com/paulmillr/noble-curves) and the Web Crypto API.
 
-La communication pair-à-pair est établie en utilisant des connexions WebRTC directes sans serveurs de signalisation ni serveurs ICE:
+### Why signed, authenticated DH
 
-1. Chaque utilisateur génère un identifiant unique lors de la connexion.
-2. L'utilisateur peut partager son adresse IP avec d'autres pour établir une connexion directe.
-3. L'échange d'offres et de réponses WebRTC se fait manuellement pour établir la connexion.
-4. Les données échangées via le canal de données WebRTC sont déjà chiffrées par le chiffrement de bout en bout.
-5. Aucun serveur tiers n'est utilisé (ni serveur de signalisation, ni serveur STUN/TURN), garantissant une confidentialité maximale et une décentralisation complète.
+The ephemeral X25519 public keys are signed by each peer's long-term Ed25519 identity. A MITM who swaps keys cannot forge a signature. If they generate their own identity, the safety number changes — and the human catches it by reading the 30 digits aloud.
 
-## Installation and Execution
+### What's persisted locally
 
-### Live Demo
+- Encrypted vault (localStorage): the Ed25519 private key, sealed by passphrase.
+- Plain (localStorage): display name, contact list, message history. These are not yet sealed by the passphrase — see "Known limits".
 
-You can try the application without installation by visiting the [live demo](https://ultimate-secure-chat.vercel.app).
+### Known limits
 
-### Prerequisites
+- Message history and contact list are stored unencrypted in localStorage. A physical attacker with access to the unlocked device sees them. Planned: migrate the entire app state into the passphrase-sealed vault.
+- No forward-secrecy ratchet (Signal's Double Ratchet). Each session uses one ephemeral pair. If a device is compromised and the identity key stolen, past *session* messages cannot be decrypted retroactively (the ephemeral is gone), but anyone impersonating the compromised identity can start new sessions.
+- No padding or metadata-hiding beyond what WebRTC provides.
 
-- Node.js 18+ and npm
+## Running locally
 
-### Installation
+Requires Node 18+.
 
 ```bash
-# Clone the repository
-git clone https://github.com/manuelLandreau/ultimate-secure-chat.git
-cd ultimate-secure-chat
-
-# Install dependencies
 npm install
-
-# Run in development mode
 npm run dev
-
-# Build for production
-npm run build
 ```
 
-## Deployment
+Open the printed URL. Create a vault. Click **Add contact**.
 
-The application can be deployed on any static hosting:
+## Testing between two real devices
 
-```bash
-# Build for production
-npm run build
+The flow is designed for in-person handoff via QR:
 
-# Files are located in the dist/ folder
-```
+1. Device A: **Add contact** → **Invite someone** → shows QR.
+2. Device B: **Add contact** → **Join an invitation** → scans A's QR, shows its own response QR.
+3. Device A: **Scan their response** → scans B's QR.
+4. Both devices show the same **safety number**. Compare it out loud. Click **Mark verified**.
+5. Chat.
 
-## Security
+If scanning isn't possible, both sides offer **Copy as text / Paste text instead** for use with any trusted channel.
 
-- **Décentralisation complète**: Aucun serveur central, de signalisation ou ICE (STUN/TURN) n'est utilisé.
-- **No Central Server**: No server that could be compromised.
-- **Local Encryption**: All cryptographic operations are performed locally.
-- **Locally Generated Keys**: Keys never leave your device.
-- **Open Source Code**: Code is available for inspection.
+## Stack
 
-## Limitations
-
-- **Availability**: Both users must be online at the same time to exchange messages.
-- **Message Durability**: Messages are only stored locally and may be lost if local storage is cleared.
-- **Browser Compatibility**: Requires a modern browser supporting WebRTC and Web Crypto APIs.
-- **Connectivité directe nécessaire**: En raison de l'absence de serveurs ICE (STUN/TURN), les connexions ne peuvent être établies que:
-  * Entre utilisateurs sur le même réseau local
-  * Lorsqu'au moins un des utilisateurs a une adresse IP publique directement accessible
-  * Quand les routeurs/pare-feu permettent d'établir des connexions entrantes
+React 18 · TypeScript · Vite 6 · TailwindCSS 4 · Zustand · WebRTC · @noble/curves · qr-scanner · qrcode · vite-plugin-pwa
 
 ## License
 
-This project is distributed under the MIT License. See the `LICENSE` file for more information.
-
-## Tests
-
-Ce projet comprend des tests unitaires et des tests fonctionnels (end-to-end) :
-
-### Tests Unitaires
-
-Les tests unitaires sont écrits avec Vitest et la bibliothèque Testing Library.
-
-```bash
-# Exécuter tous les tests unitaires
-npm test
-
-# Exécuter les tests en mode watch (pour le développement)
-npm run test:watch
-
-# Exécuter les tests avec l'interface utilisateur
-npm run test:ui
-
-# Exécuter les tests avec couverture
-npm run test:coverage
-```
-
-### Tests End-to-End
-
-Les tests fonctionnels sont écrits avec Cypress.
-
-```bash
-# Ouvrir l'interface graphique de Cypress
-npm run cypress:open
-
-# Exécuter les tests en mode headless
-npm run cypress:run
-```
-
-## Intégration Continue
-
-Ce projet utilise GitHub Actions pour l'intégration continue. À chaque push et pull request sur la branche `main`, les tests unitaires et fonctionnels sont automatiquement exécutés.
-
-Le workflow CI effectue les opérations suivantes :
-1. Exécution des tests unitaires
-2. Compilation du projet
-3. Exécution des tests end-to-end avec Cypress
-
-Vous pouvez voir les derniers résultats des tests dans l'onglet "Actions" du dépôt GitHub.
+See [LICENSE](LICENSE).

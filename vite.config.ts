@@ -15,7 +15,7 @@ export default defineConfig({
       manifest: {
         name: 'Ultimate Secure Chat',
         short_name: 'SecureChat',
-        description: 'A secure peer-to-peer chat application with end-to-end encryption',
+        description: 'Decentralized, end-to-end encrypted peer-to-peer chat. No server, no account, no tracking.',
         theme_color: '#0a84ff',
         background_color: '#f8fafc',
         display: 'standalone',
