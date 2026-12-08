@@ -4,6 +4,17 @@ const PBKDF2_ITERATIONS = 600_000;
 const SALT_BYTES = 16;
 const IV_BYTES = 12;
 
+export interface SealedBlob {
+  salt: string;
+  iv: string;
+  ciphertext: string;
+}
+
+export interface VaultKey {
+  key: CryptoKey;
+  salt: Uint8Array;
+}
+
 async function deriveKey(passphrase: string, salt: Uint8Array): Promise<CryptoKey> {
   const baseKey = await crypto.subtle.importKey(
     'raw',
@@ -21,36 +32,31 @@ async function deriveKey(passphrase: string, salt: Uint8Array): Promise<CryptoKe
   );
 }
 
-export interface SealedBlob {
-  salt: string;
-  iv: string;
-  ciphertext: string;
+export async function newVaultKey(passphrase: string): Promise<VaultKey> {
+  const salt = crypto.getRandomValues(new Uint8Array(SALT_BYTES));
+  return { key: await deriveKey(passphrase, salt), salt };
 }
 
-export async function seal(plaintext: string, passphrase: string): Promise<SealedBlob> {
-  const salt = crypto.getRandomValues(new Uint8Array(SALT_BYTES));
+export async function sealWithKey(vk: VaultKey, plaintext: string): Promise<SealedBlob> {
   const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
-  const key = await deriveKey(passphrase, salt);
-  const ciphertext = await crypto.subtle.encrypt(
-    { name: 'AES-GCM', iv },
-    key,
-    new TextEncoder().encode(plaintext),
-  );
+  const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, vk.key, new TextEncoder().encode(plaintext));
   return {
-    salt: bytesToBase64(salt),
+    salt: bytesToBase64(vk.salt),
     iv: bytesToBase64(iv),
     ciphertext: bytesToBase64(new Uint8Array(ciphertext)),
   };
 }
 
-export async function open(blob: SealedBlob, passphrase: string): Promise<string> {
+export async function openWithPassphrase(
+  blob: SealedBlob,
+  passphrase: string,
+): Promise<{ plaintext: string; vaultKey: VaultKey }> {
   const salt = base64ToBytes(blob.salt);
-  const iv = base64ToBytes(blob.iv);
   const key = await deriveKey(passphrase, salt);
   const plaintext = await crypto.subtle.decrypt(
-    { name: 'AES-GCM', iv },
+    { name: 'AES-GCM', iv: base64ToBytes(blob.iv) },
     key,
     base64ToBytes(blob.ciphertext),
   );
-  return new TextDecoder().decode(plaintext);
+  return { plaintext: new TextDecoder().decode(plaintext), vaultKey: { key, salt } };
 }

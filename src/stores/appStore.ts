@@ -1,179 +1,239 @@
 import { create } from 'zustand';
-import { persist, createJSONStorage } from 'zustand/middleware';
-import { Identity } from '../crypto/identity';
-import { ConnectedSession } from '../p2p/session';
+import type { NostrEvent } from 'nostr-tools/pure';
+import { VaultKey } from '../crypto/passphrase';
+import { INVITE_TTL_SECONDS, decodeInviteCode } from '../messaging/code';
+import {
+  Contact,
+  Message,
+  MESSAGE_TTL_SECONDS,
+  acceptInvite,
+  createInvite,
+  openIncoming,
+  sealPayload,
+} from '../messaging/protocol';
+import { RelayLink, loadRelays } from '../messaging/relays';
+import { VaultData, saveVault } from './vault';
 
-export interface Contact {
-  fingerprint: string;
-  name: string;
-  identityPub: string;
-  safetyNumber: string;
-  verified: boolean;
-  lastSeen?: number;
-}
+interface AppState {
+  data: VaultData | null;
+  activeContactId: string | null;
+  relays: { connected: number; total: number };
+  saveError: string | null;
 
-export interface Message {
-  id: string;
-  from: 'me' | 'them';
-  ts: number;
-  kind: 'text' | 'image' | 'file';
-  content: string;
-  meta?: { name: string; size: number; type: string };
-}
-
-export interface Conversation {
-  fingerprint: string;
-  messages: Message[];
-}
-
-interface PersistedState {
-  displayName: string | null;
-  contacts: Contact[];
-  conversations: Record<string, Conversation>;
-}
-
-interface AppState extends PersistedState {
-  identity: Identity | null;
-  activeFingerprint: string | null;
-  sessions: Record<string, ConnectedSession>;
-
-  setDisplayName(name: string): void;
-  unlock(identity: Identity): void;
+  start(data: VaultData, vaultKey: VaultKey): void;
   lock(): void;
-
-  upsertContact(c: Contact): void;
-  markContactVerified(fp: string, verified: boolean): void;
-  updateContactSeen(fp: string): void;
-  setActiveFingerprint(fp: string | null): void;
-
-  registerSession(fp: string, session: ConnectedSession): void;
-  dropSession(fp: string): void;
-  getSession(fp: string): ConnectedSession | undefined;
-
-  appendMessage(fp: string, msg: Message): void;
-  clearConversation(fp: string): void;
+  reconnect(): void;
+  setActiveContact(id: string | null): void;
+  markVerified(id: string): void;
+  removeContact(id: string): void;
+  newInvite(): { code: string; pub: string };
+  redeemCode(text: string): Contact;
+  sendText(contactId: string, text: string): Promise<void>;
+  retry(contactId: string, messageId: string): Promise<void>;
 }
 
-const useAppStore = create<AppState>()(
-  persist(
-    (set, get) => ({
-      displayName: null,
-      contacts: [],
-      conversations: {},
-      identity: null,
-      activeFingerprint: null,
-      sessions: {},
+let vaultKey: VaultKey | null = null;
+let link: RelayLink | null = null;
+let statusTimer: ReturnType<typeof setInterval> | null = null;
+let saveChain: Promise<void> = Promise.resolve();
+const seenEvents = new Set<string>();
+let earlyEvents: NostrEvent[] = [];
 
-      setDisplayName: (name) => set({ displayName: name }),
-      unlock: (identity) => set({ identity }),
-      lock: () => {
-        for (const s of Object.values(get().sessions)) s.close();
-        set({ identity: null, sessions: {}, activeFingerprint: null });
+const useAppStore = create<AppState>()((set, get) => {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') link?.heal(true);
+  });
+
+  function update(fn: (d: VaultData) => VaultData) {
+    const current = get().data;
+    if (!current) return;
+    const next = fn(current);
+    set({ data: next });
+    const key = vaultKey;
+    if (!key) return;
+    saveChain = saveChain
+      .then(() => saveVault(key, next))
+      .then(() => {
+        if (get().saveError) set({ saveError: null });
+      })
+      .catch((e) => set({ saveError: `Could not save to this device: ${e instanceof Error ? e.message : String(e)}` }));
+  }
+
+  function listen() {
+    const d = get().data;
+    if (!d || !link) return;
+    const pubs = [...d.contacts.map((c) => c.myPub), ...d.invites.map((i) => i.myPub)];
+    link.listen(pubs, onEvent);
+  }
+
+  function connect() {
+    link?.close();
+    link = new RelayLink(loadRelays());
+    listen();
+    for (const c of get().data?.contacts ?? []) if (c.pendingHello) link.publish(c.pendingHello);
+    if (statusTimer) clearInterval(statusTimer);
+    const tick = () => {
+      link?.heal();
+      set({ relays: { connected: link?.connectedCount() ?? 0, total: link?.urls.length ?? 0 } });
+    };
+    tick();
+    statusTimer = setInterval(tick, 2000);
+  }
+
+  function onEvent(event: NostrEvent) {
+    if (seenEvents.has(event.id)) return;
+    seenEvents.add(event.id);
+    handle(event);
+  }
+
+  function handle(event: NostrEvent) {
+    const d = get().data;
+    if (!d) return;
+    const r = openIncoming(event, d.contacts, d.invites);
+    if (r.type === 'contact') {
+      update((x) => ({
+        ...x,
+        contacts: [...x.contacts, r.contact],
+        invites: x.invites.filter((i) => i.myPub !== r.contact.myPub),
+        conversations: { ...x.conversations, [r.contact.id]: x.conversations[r.contact.id] ?? [] },
+      }));
+      listen();
+      const retry = earlyEvents;
+      earlyEvents = [];
+      retry.forEach(handle);
+    } else if (r.type === 'message') {
+      update((x) => {
+        const list = x.conversations[r.contactId] ?? [];
+        if (list.some((m) => m.id === r.message.id)) return x;
+        const next = [...list, r.message].sort((a, b) => a.ts - b.ts);
+        return {
+          ...x,
+          contacts: x.contacts.map((c) => (c.id === r.contactId ? { ...c, pendingHello: undefined } : c)),
+          conversations: { ...x.conversations, [r.contactId]: next },
+        };
+      });
+    } else if (r.type === 'early') {
+      earlyEvents.push(event);
+    }
+  }
+
+  function setStatus(contactId: string, id: string, patch: Partial<Message>) {
+    update((x) => ({
+      ...x,
+      conversations: {
+        ...x.conversations,
+        [contactId]: (x.conversations[contactId] ?? []).map((m) => (m.id === id ? { ...m, ...patch } : m)),
       },
+    }));
+  }
 
-      upsertContact: (c) => {
-        const existing = get().contacts.find((x) => x.fingerprint === c.fingerprint);
-        if (existing) {
-          set({
-            contacts: get().contacts.map((x) =>
-              x.fingerprint === c.fingerprint ? { ...x, name: c.name, safetyNumber: c.safetyNumber } : x,
-            ),
-          });
-        } else {
-          set({ contacts: [...get().contacts, c] });
-        }
-        if (!get().conversations[c.fingerprint]) {
-          set({
-            conversations: {
-              ...get().conversations,
-              [c.fingerprint]: { fingerprint: c.fingerprint, messages: [] },
-            },
-          });
-        }
-      },
+  async function publishText(contact: Contact, text: string, replacing?: string) {
+    const { event, rumorId, ts } = sealPayload({ t: 'msg', text }, contact.myPriv, contact.theirPub);
+    const pending: Message = { id: rumorId, from: 'me', ts, text, status: 'sending' };
+    update((x) => {
+      const list = (x.conversations[contact.id] ?? []).filter((m) => m.id !== replacing);
+      return { ...x, conversations: { ...x.conversations, [contact.id]: [...list, pending] } };
+    });
+    const acks = (await link?.publish(event)) ?? 0;
+    setStatus(contact.id, rumorId, { status: acks > 0 ? 'sent' : 'failed' });
+  }
 
-      markContactVerified: (fp, verified) => {
-        set({
-          contacts: get().contacts.map((c) =>
-            c.fingerprint === fp ? { ...c, verified } : c,
-          ),
-        });
-      },
+  return {
+    data: null,
+    activeContactId: null,
+    relays: { connected: 0, total: 0 },
+    saveError: null,
 
-      updateContactSeen: (fp) => {
-        set({
-          contacts: get().contacts.map((c) =>
-            c.fingerprint === fp ? { ...c, lastSeen: Date.now() } : c,
-          ),
-        });
-      },
-
-      setActiveFingerprint: (fp) => set({ activeFingerprint: fp }),
-
-      registerSession: (fp, session) => {
-        const prev = get().sessions[fp];
-        if (prev) prev.close();
-        session.onMessage((wire, decrypted) => {
-          get().appendMessage(fp, {
-            id: wire.id,
-            from: 'them',
-            ts: wire.ts,
-            kind: wire.kind,
-            content: decrypted,
-            meta: wire.meta,
-          });
-          get().updateContactSeen(fp);
-        });
-        session.onClose(() => {
-          session.close();
-          if (get().sessions[fp] !== session) return;
-          const next = { ...get().sessions };
-          delete next[fp];
-          set({ sessions: next });
-          get().updateContactSeen(fp);
-        });
-        set({ sessions: { ...get().sessions, [fp]: session } });
-      },
-
-      dropSession: (fp) => {
-        const next = { ...get().sessions };
-        const s = next[fp];
-        if (s) s.close();
-        delete next[fp];
-        set({ sessions: next });
-      },
-
-      getSession: (fp) => get().sessions[fp],
-
-      appendMessage: (fp, msg) => {
-        const convo = get().conversations[fp] ?? { fingerprint: fp, messages: [] };
-        set({
-          conversations: {
-            ...get().conversations,
-            [fp]: { ...convo, messages: [...convo.messages, msg] },
-          },
-        });
-      },
-
-      clearConversation: (fp) => {
-        set({
-          conversations: {
-            ...get().conversations,
-            [fp]: { fingerprint: fp, messages: [] },
-          },
-        });
-      },
-    }),
-    {
-      name: 'usc.app.v1',
-      storage: createJSONStorage(() => localStorage),
-      partialize: (s): PersistedState => ({
-        displayName: s.displayName,
-        contacts: s.contacts,
-        conversations: s.conversations,
-      }),
+    start(data, key) {
+      vaultKey = key;
+      const now = Math.floor(Date.now() / 1000);
+      set({ data });
+      update((x) => ({
+        ...x,
+        invites: x.invites.filter((i) => now - i.createdAt < INVITE_TTL_SECONDS + MESSAGE_TTL_SECONDS),
+        conversations: Object.fromEntries(
+          Object.entries(x.conversations).map(([id, list]) => [
+            id,
+            list.map((m) => (m.status === 'sending' ? { ...m, status: 'failed' as const } : m)),
+          ]),
+        ),
+      }));
+      connect();
     },
-  ),
-);
+
+    lock() {
+      link?.close();
+      link = null;
+      vaultKey = null;
+      if (statusTimer) clearInterval(statusTimer);
+      statusTimer = null;
+      seenEvents.clear();
+      earlyEvents = [];
+      set({ data: null, activeContactId: null, relays: { connected: 0, total: 0 }, saveError: null });
+    },
+
+    reconnect() {
+      if (get().data) connect();
+    },
+
+    setActiveContact: (id) => set({ activeContactId: id }),
+
+    markVerified(id) {
+      update((x) => ({ ...x, contacts: x.contacts.map((c) => (c.id === id ? { ...c, verified: true } : c)) }));
+    },
+
+    removeContact(id) {
+      update((x) => {
+        const conversations = { ...x.conversations };
+        delete conversations[id];
+        return { ...x, contacts: x.contacts.filter((c) => c.id !== id), conversations };
+      });
+      if (get().activeContactId === id) set({ activeContactId: null });
+      listen();
+    },
+
+    newInvite() {
+      const d = get().data;
+      if (!d) throw new Error('Vault is locked');
+      const { invite, code } = createInvite(d.displayName);
+      update((x) => ({ ...x, invites: [...x.invites, invite] }));
+      listen();
+      return { code, pub: invite.myPub };
+    },
+
+    redeemCode(text) {
+      const d = get().data;
+      if (!d) throw new Error('Vault is locked');
+      const code = decodeInviteCode(text);
+      if (d.invites.some((i) => i.myPub === code.inviterPub)) throw new Error('This is your own invitation code.');
+      if (d.contacts.some((c) => c.theirPub === code.inviterPub)) throw new Error('This contact is already in your list.');
+      if (d.redeemedCodes?.includes(code.inviterPub)) throw new Error('You already used this code. Ask for a new one.');
+      const { contact, hello } = acceptInvite(code, d.displayName);
+      update((x) => ({
+        ...x,
+        contacts: [...x.contacts, contact],
+        conversations: { ...x.conversations, [contact.id]: [] },
+        redeemedCodes: [...(x.redeemedCodes ?? []), code.inviterPub],
+      }));
+      listen();
+      link?.publish(hello).then((acks) => {
+        if (!acks) console.error('hello not accepted by any relay');
+      });
+      return contact;
+    },
+
+    async sendText(contactId, text) {
+      const contact = get().data?.contacts.find((c) => c.id === contactId);
+      if (contact) await publishText(contact, text);
+    },
+
+    async retry(contactId, messageId) {
+      const d = get().data;
+      const contact = d?.contacts.find((c) => c.id === contactId);
+      const msg = d?.conversations[contactId]?.find((m) => m.id === messageId);
+      if (contact && msg) await publishText(contact, msg.text, messageId);
+    },
+  };
+});
 
 export default useAppStore;

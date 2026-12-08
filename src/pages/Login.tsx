@@ -4,14 +4,13 @@ import { Button } from '../components/ui/Button';
 import { Input } from '../components/ui/Input';
 import { useTheme } from '../hooks/useTheme';
 import { SunIcon, MoonIcon, LockIcon, GithubIcon, ShieldIcon } from 'lucide-react';
-import { generateIdentity } from '../crypto/identity';
-import { loadIdentity, saveIdentity, vaultExists, wipeVault } from '../stores/vault';
+import { createVault, unlockVault, vaultExists, wipeVault } from '../stores/vault';
 import useAppStore from '../stores/appStore';
 
 const Login: React.FC = () => {
   const navigate = useNavigate();
   const { toggleTheme, isDark } = useTheme();
-  const { unlock, setDisplayName } = useAppStore();
+  const start = useAppStore((s) => s.start);
   const existing = vaultExists();
 
   const [name, setName] = useState('');
@@ -25,8 +24,8 @@ const Login: React.FC = () => {
     setError(null);
     setLoading(true);
     try {
-      const identity = await loadIdentity(passphrase);
-      unlock(identity);
+      const { data, vaultKey } = await unlockVault(passphrase);
+      start(data, vaultKey);
       navigate('/chat');
     } catch {
       setError('Wrong passphrase or corrupted vault.');
@@ -43,10 +42,8 @@ const Login: React.FC = () => {
     if (passphrase !== confirm) return setError('Passphrases do not match.');
     setLoading(true);
     try {
-      const identity = generateIdentity();
-      await saveIdentity(identity, passphrase);
-      setDisplayName(name.trim());
-      unlock(identity);
+      const { data, vaultKey } = await createVault(passphrase, name.trim());
+      start(data, vaultKey);
       navigate('/chat');
     } catch (err) {
       setError('Failed to create vault: ' + (err instanceof Error ? err.message : String(err)));
@@ -58,7 +55,6 @@ const Login: React.FC = () => {
   function handleReset() {
     if (!window.confirm('Permanently delete the local vault? Your identity and history will be lost.')) return;
     wipeVault();
-    localStorage.removeItem('usc.app.v1');
     window.location.reload();
   }
 
@@ -93,7 +89,7 @@ const Login: React.FC = () => {
         <div className="mb-6 flex items-center">
           <div className="flex-1 border-t border-border"></div>
           <div className="mx-4 text-sm text-muted-foreground">
-            <LockIcon className="inline h-4 w-4 mr-1" /> E2E encryption, no server
+            <LockIcon className="inline h-4 w-4 mr-1" /> End-to-end encrypted, no account
           </div>
           <div className="flex-1 border-t border-border"></div>
         </div>

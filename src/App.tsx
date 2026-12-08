@@ -3,6 +3,9 @@ import Login from './pages/Login';
 import Chat from './pages/Chat';
 import Connect from './pages/Connect';
 import Settings from './pages/Settings';
+import { dropLegacyData } from './stores/vault';
+
+dropLegacyData();
 
 const App = () => (
   <Router>
