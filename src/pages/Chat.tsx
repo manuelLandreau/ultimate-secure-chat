@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   AlertCircleIcon,
@@ -19,6 +19,7 @@ import {
 import { Button } from '../components/ui/Button';
 import { Avatar } from '../components/ui/Avatar';
 import { useTheme } from '../hooks/useTheme';
+import { usePinToVisualViewport } from '../hooks/useVisualViewport';
 import { Contact, Message } from '../messaging/protocol';
 import useAppStore from '../stores/appStore';
 
@@ -36,7 +37,15 @@ const Chat: React.FC = () => {
   const removeContact = useAppStore((s) => s.removeContact);
   const saveError = useAppStore((s) => s.saveError);
   const [draft, setDraft] = useState('');
-  const endRef = useRef<HTMLDivElement | null>(null);
+  const [typing, setTyping] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const stickToBottom = useRef(true);
+  const scrollToLatest = useCallback(() => {
+    const list = listRef.current;
+    if (list && stickToBottom.current) list.scrollTop = list.scrollHeight;
+  }, []);
+  usePinToVisualViewport(rootRef, scrollToLatest);
 
   useEffect(() => {
     if (!data) navigate('/');
@@ -45,9 +54,14 @@ const Chat: React.FC = () => {
   const active = data?.contacts.find((c) => c.id === activeId) ?? null;
   const messages = active ? (data?.conversations[active.id] ?? []) : [];
 
+  const lastFromMe = messages.at(-1)?.from === 'me';
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [activeId, messages.length]);
+    stickToBottom.current = true;
+  }, [activeId]);
+  useEffect(() => {
+    if (lastFromMe) stickToBottom.current = true;
+    scrollToLatest();
+  }, [activeId, messages.length, lastFromMe, scrollToLatest]);
 
   if (!data) return null;
 
@@ -64,7 +78,7 @@ const Chat: React.FC = () => {
   }
 
   return (
-    <div className="flex h-dvh flex-col bg-background text-foreground">
+    <div ref={rootRef} className="fixed inset-x-0 top-0 flex h-dvh flex-col bg-background text-foreground">
       <header className="flex items-center justify-between border-b border-border/40 px-3 py-3 sm:px-4">
         <div className="flex items-center gap-2">
           <ShieldCheckIcon className="text-primary" size={22} />
@@ -162,7 +176,7 @@ const Chat: React.FC = () => {
             </div>
 
             {!active.verified && (
-              <div className="flex items-start justify-between gap-3 border-b border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm">
+              <div className={`${typing ? 'hidden md:flex' : 'flex'} items-start justify-between gap-3 border-b border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm`}>
                 <div>
                   <div className="font-medium text-amber-700 dark:text-amber-300">Verify this contact</div>
                   <div className="text-xs text-amber-700/80 dark:text-amber-300/80">
@@ -177,16 +191,24 @@ const Chat: React.FC = () => {
             )}
 
             {active.pendingHello && !messages.some((m) => m.from === 'them') && (
-              <div className="border-b border-border/40 bg-muted/30 px-4 py-2 text-xs text-muted-foreground">
+              <div className={`${typing ? 'hidden md:block' : ''} border-b border-border/40 bg-muted/30 px-4 py-2 text-xs text-muted-foreground`}>
                 {active.name} adds you automatically when they open the app (within 3 days). You can already write.
               </div>
             )}
 
-            <div className="flex-1 overflow-y-auto px-4 py-3">
-              {messages.map((m) => (
-                <Bubble key={m.id} msg={m} onRetry={() => retry(active.id, m.id)} />
-              ))}
-              <div ref={endRef} />
+            <div
+              ref={listRef}
+              onScroll={(e) => {
+                const l = e.currentTarget;
+                stickToBottom.current = l.scrollHeight - l.scrollTop - l.clientHeight < 80;
+              }}
+              className="flex flex-1 flex-col overflow-y-auto overscroll-contain px-4 py-3"
+            >
+              <div className="mt-auto">
+                {messages.map((m) => (
+                  <Bubble key={m.id} msg={m} onRetry={() => retry(active.id, m.id)} />
+                ))}
+              </div>
             </div>
 
             <div className="flex items-end gap-2 border-t border-border/40 p-3">
@@ -194,6 +216,8 @@ const Chat: React.FC = () => {
                 rows={1}
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
+                onFocus={() => setTyping(true)}
+                onBlur={() => setTimeout(() => setTyping(false), 400)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault();
@@ -201,9 +225,9 @@ const Chat: React.FC = () => {
                   }
                 }}
                 placeholder="Type a message…"
-                className="min-h-10 flex-1 resize-none rounded-md border border-border bg-background px-3 py-2 text-sm"
+                className="min-h-10 flex-1 resize-none rounded-md border border-border bg-background px-3 py-2 text-base"
               />
-              <Button onClick={send} disabled={!draft.trim()} aria-label="Send">
+              <Button onClick={send} onMouseDown={(e) => e.preventDefault()} disabled={!draft.trim()} aria-label="Send">
                 <SendIcon size={16} />
               </Button>
             </div>
