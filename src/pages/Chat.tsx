@@ -33,7 +33,6 @@ const Chat: React.FC = () => {
     setActiveFingerprint,
     appendMessage,
     markContactVerified,
-    updateContactSeen,
     lock,
   } = useAppStore();
 
@@ -44,26 +43,6 @@ const Chat: React.FC = () => {
   useEffect(() => {
     if (!identity) navigate('/');
   }, [identity, navigate]);
-
-  useEffect(() => {
-    for (const [fp, session] of Object.entries(sessions)) {
-      session.onMessage((wire, decrypted) => {
-        const msg: Message = {
-          id: wire.id,
-          from: 'them',
-          ts: wire.ts,
-          kind: wire.kind,
-          content: decrypted,
-          meta: wire.meta,
-        };
-        appendMessage(fp, msg);
-        updateContactSeen(fp);
-      });
-      session.onClose(() => {
-        updateContactSeen(fp);
-      });
-    }
-  }, [sessions, appendMessage, updateContactSeen]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -86,6 +65,7 @@ const Chat: React.FC = () => {
       appendMessage(activeFingerprint, { id, from: 'me', ts: Date.now(), kind: 'text', content: text });
     } catch (err) {
       console.error('Send failed', err);
+      setDraft(text);
     }
   }
 

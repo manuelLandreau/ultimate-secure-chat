@@ -61,41 +61,30 @@ export async function acceptInvitation(
   displayName: string,
   iceCfg: IceConfig,
   incoming: VerifiedInvitation,
-): Promise<{ response: Invitation; session: Promise<ConnectedSession> }> {
+): Promise<{ response: Invitation; peer: RTCPeerConnection; session: Promise<ConnectedSession> }> {
   const peer = await createPeer(iceCfg);
   const { privateKey: ephPriv, publicKey: ephPub } = generateEphemeral();
-  let channelResolve: (c: RTCDataChannel) => void;
-  let channelReject: (err: Error) => void;
-  const channelReady = new Promise<RTCDataChannel>((resolve, reject) => {
-    channelResolve = resolve;
-    channelReject = reject;
+  const channelReady = new Promise<RTCDataChannel>((resolve) => {
+    peer.ondatachannel = (ev) => resolve(ev.channel);
   });
-  peer.ondatachannel = (ev) => channelResolve(ev.channel);
-  const timer = setTimeout(() => channelReject(new Error('Data channel open timeout')), 120_000);
 
   const answer = await acceptOfferAndAnswer(peer, incoming.sdp);
   const response = buildInvitation(identity, ephPub, answer, displayName);
 
   const session = (async () => {
-    try {
-      const channel = await channelReady;
-      clearTimeout(timer);
-      if (channel.readyState !== 'open') await waitDataChannelOpen(channel);
-      return attachSession({
-        peer,
-        channel,
-        myIdentity: identity,
-        ephPriv,
-        theirEphPub: incoming.ephemeralPub,
-        theirIdentityPub: incoming.identityPub,
-        theirName: incoming.name,
-      });
-    } catch (err) {
-      clearTimeout(timer);
-      throw err;
-    }
+    const channel = await Promise.race([channelReady, rejectOnPeerFailure(peer)]);
+    await waitDataChannelOpen(peer, channel);
+    return attachSession({
+      peer,
+      channel,
+      myIdentity: identity,
+      ephPriv,
+      theirEphPub: incoming.ephemeralPub,
+      theirIdentityPub: incoming.identityPub,
+      theirName: incoming.name,
+    });
   })();
-  return { response, session };
+  return { response, peer, session };
 }
 
 export async function completeInviter(
@@ -108,7 +97,7 @@ export async function completeInviter(
     );
   }
   await applyRemoteAnswer(pending.peer, responseFromAcceptor.sdp);
-  await waitDataChannelOpen(pending.channel);
+  await waitDataChannelOpen(pending.peer, pending.channel);
   return attachSession({
     peer: pending.peer,
     channel: pending.channel,
@@ -124,19 +113,34 @@ export function parseIncomingInvitation(raw: string): VerifiedInvitation {
   return verifyInvitation(JSON.parse(raw));
 }
 
-async function waitDataChannelOpen(channel: RTCDataChannel): Promise<void> {
-  if (channel.readyState === 'open') return;
-  await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('Data channel open timeout')), 120_000);
-    channel.onopen = () => {
-      clearTimeout(timer);
-      resolve();
+// No timer on purpose: the answer travels by hand through a messenger and can
+// take minutes; ICE keeps checking meanwhile, so only a real failure ends the wait.
+function rejectOnPeerFailure(peer: RTCPeerConnection): Promise<never> {
+  return new Promise((_, reject) => {
+    const check = () => {
+      if (peer.connectionState === 'failed' || peer.connectionState === 'closed') {
+        peer.removeEventListener('connectionstatechange', check);
+        reject(
+          new Error(
+            peer.connectionState === 'failed'
+              ? 'No direct path between the two devices (network blocks peer-to-peer). Try another network (Wi-Fi vs mobile data).'
+              : 'Connection closed before it was established.',
+          ),
+        );
+      }
     };
-    channel.onerror = () => {
-      clearTimeout(timer);
-      reject(new Error('Data channel error during open'));
-    };
+    peer.addEventListener('connectionstatechange', check);
+    check();
   });
+}
+
+async function waitDataChannelOpen(peer: RTCPeerConnection, channel: RTCDataChannel): Promise<void> {
+  if (channel.readyState === 'open') return;
+  const opened = new Promise<void>((resolve, reject) => {
+    channel.addEventListener('open', () => resolve(), { once: true });
+    channel.addEventListener('close', () => reject(new Error('Data channel closed during setup')), { once: true });
+  });
+  await Promise.race([opened, rejectOnPeerFailure(peer)]);
 }
 
 interface AttachArgs {
@@ -166,9 +170,16 @@ async function attachSession(a: AttachArgs): Promise<ConnectedSession> {
       console.error('Failed to handle incoming message', e);
     }
   };
-  a.channel.onclose = () => {
+  let closed = false;
+  const fireClose = () => {
+    if (closed) return;
+    closed = true;
     for (const h of closeHandlers) h();
   };
+  a.channel.addEventListener('close', fireClose);
+  a.peer.addEventListener('connectionstatechange', () => {
+    if (a.peer.connectionState === 'failed' || a.peer.connectionState === 'closed') fireClose();
+  });
 
   async function sendText(id: string, text: string): Promise<void> {
     const envelope = await encrypt(key, text);

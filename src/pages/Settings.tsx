@@ -120,6 +120,7 @@ const Settings: React.FC = () => {
           <h2 className="font-medium">Danger zone</h2>
           <Input readOnly value="To change passphrase or wipe vault, lock and reset from the login screen." />
         </section>
+        <p className="text-center font-mono text-[10px] text-muted-foreground">build {__BUILD__}</p>
       </main>
     </div>
   );

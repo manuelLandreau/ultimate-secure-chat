@@ -113,6 +113,25 @@ const useAppStore = create<AppState>()(
       registerSession: (fp, session) => {
         const prev = get().sessions[fp];
         if (prev) prev.close();
+        session.onMessage((wire, decrypted) => {
+          get().appendMessage(fp, {
+            id: wire.id,
+            from: 'them',
+            ts: wire.ts,
+            kind: wire.kind,
+            content: decrypted,
+            meta: wire.meta,
+          });
+          get().updateContactSeen(fp);
+        });
+        session.onClose(() => {
+          session.close();
+          if (get().sessions[fp] !== session) return;
+          const next = { ...get().sessions };
+          delete next[fp];
+          set({ sessions: next });
+          get().updateContactSeen(fp);
+        });
         set({ sessions: { ...get().sessions, [fp]: session } });
       },
 

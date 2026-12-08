@@ -157,6 +157,7 @@ const Login: React.FC = () => {
           </form>
         )}
       </div>
+      <p className="mt-4 font-mono text-[10px] text-muted-foreground">build {__BUILD__}</p>
     </div>
   );
 };
